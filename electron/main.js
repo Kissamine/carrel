@@ -228,7 +228,7 @@ function createWindow() {
   win.on('blur', () => { if (!win.isDestroyed()) win.webContents.send('window-blur'); });
   win.on('focus', () => { if (!win.isDestroyed()) win.webContents.send('window-focus'); });
   const query = process.env.ANKI_SELFTEST
-    ? (process.env.ANKI_SELFTEST === 'small' ? '?selftest&small' : process.env.ANKI_SELFTEST === 'paste' ? '?selftest&paste' : '?selftest')
+    ? (process.env.ANKI_SELFTEST === 'small' ? '?selftest&small' : process.env.ANKI_SELFTEST === 'paste' ? '?selftest&paste' : process.env.ANKI_SELFTEST === 'focus' ? '?selftest&focus' : process.env.ANKI_SELFTEST === 'grow' ? '?selftest&grow' : process.env.ANKI_SELFTEST === 'aiq' ? '?selftest&aiq' : '?selftest')
     : '';
   win.loadURL('app://ui/index.html' + query);
   return win;
@@ -905,6 +905,13 @@ app.whenReady().then(async () => {
   });
   // 自己テスト用: OS のクリップボードを、実際の ⌘V と同じ経路で画面に貼り付ける
   ipcMain.handle('test:paste', () => { if (process.env.ANKI_SELFTEST && mainWindow) mainWindow.webContents.paste(); });
+  // 自己テスト用: 窓が裏に回って戻る合図を、本物と同じ経路 (IPC) で画面へ送る
+  ipcMain.handle('test:blurFocus', async (_e, awayMs) => {
+    if (!process.env.ANKI_SELFTEST || !mainWindow) return;
+    mainWindow.webContents.send('window-blur');
+    await new Promise((r) => setTimeout(r, awayMs || 2500));
+    mainWindow.webContents.send('window-focus');
+  });
   ipcMain.handle('test:result', (_e, text) => {
     if (!process.env.ANKI_SELFTEST) return;
     fs.writeFileSync(path.join(require('os').tmpdir(), 'carrel-selftest.txt'), String(text));

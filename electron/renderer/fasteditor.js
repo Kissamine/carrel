@@ -127,6 +127,9 @@ export function createFastEditor(root, fieldNames, values, hooks) {
     });
 
     area.addEventListener('input', () => {
+      // 改行などで中身が枠からはみ出したら、その場で枠を広げる。
+      // 高さの測り直し (fit) は打鍵が落ち着くまで待つので、それまで枠が追いつかずに見えていた
+      growNow(i);
       // 色分けは次の描画のタイミングでまとめて 1 回
       matchOf[i] = '';
       schedulePaint(i);
@@ -328,6 +331,20 @@ export function createFastEditor(root, fieldNames, values, hooks) {
     });
   }
 
+  /** はみ出したぶんだけ、すぐに広げる (縮める・測り直すのは fit に任せる。auto を経由しないので軽く、位置も動かない) */
+  function growNow(i) {
+    if (reviewing.has(i)) return;
+    const area = areas[i];
+    if (area.scrollHeight <= area.clientHeight + 1) return;
+    const limit = Math.round(window.innerHeight * MAX_HEIGHT);
+    const now = parseInt(area.style.height, 10) || area.offsetHeight;
+    if (now >= limit) return;
+    const height = Math.min(area.scrollHeight + 2, limit);
+    area.style.height = height + 'px';
+    layers[i].style.height = height + 'px';
+    area.style.overflowY = area.scrollHeight > height + 2 ? 'auto' : 'hidden';
+  }
+
   /**
    * 中身に合わせて高さを決める (打鍵中は呼ばない)。
    * 空の欄は小さく、長い欄は中身のぶんだけ伸ばし、上限はウインドウの 9 割。
@@ -341,11 +358,21 @@ export function createFastEditor(root, fieldNames, values, hooks) {
     if (lines * LINE_PX > limit * 1.5 && parseInt(area.style.height, 10) === limit) return;
     const empty = area.value.trim().length === 0;
     const least = empty ? 38 : 60;   // 空の欄は小さく、中身があれば少しだけ確保
+    // 測るために一度 auto にすると欄が一瞬縮み、編集欄全体 (root) の見ている位置が上へ飛ぶ。
+    // 欄の箱の高さを留めたまま測り、外側と欄の中のスクロール位置も元に戻す
+    const wrap = area.parentNode;
+    const outer = root.scrollTop;
+    const inner = area.scrollTop;
+    wrap.style.minHeight = wrap.offsetHeight + 'px';
     area.style.height = 'auto';
     const height = Math.min(Math.max(area.scrollHeight + 2, least), limit);
     area.style.height = height + 'px';
     layers[i].style.height = height + 'px';
     area.style.overflowY = area.scrollHeight > height + 2 ? 'auto' : 'hidden';
+    wrap.style.minHeight = '';
+    if (area.scrollTop !== inner) area.scrollTop = inner;
+    layers[i].scrollTop = area.scrollTop;
+    if (root.scrollTop !== outer) root.scrollTop = outer;
   }
 
   /** すべての欄の高さを整え直す */

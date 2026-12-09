@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('anki', {
   readFileUris: (uris) => ipcRenderer.invoke('files:readUris', uris),
   clipboardFiles: () => ipcRenderer.invoke('clipboard:files'),
   testPaste: () => ipcRenderer.invoke('test:paste'),
+  testBlurFocus: (ms) => ipcRenderer.invoke('test:blurFocus', ms),
   testResult: (t) => ipcRenderer.invoke('test:result', t),
   pathForFile: (f) => { try { return require('electron').webUtils.getPathForFile(f); } catch { return f.path || ''; } },
   readFilePaths: (paths) => ipcRenderer.invoke('files:readPaths', paths),

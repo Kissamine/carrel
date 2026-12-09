@@ -550,7 +550,7 @@ function buildEditor() {
   const keepScroll = box.scrollTop;
   const active = document.activeElement;
   const keepField = active && active.dataset && active.dataset.index !== undefined
-    ? { index: Number(active.dataset.index), at: active.selectionStart }
+    ? { index: Number(active.dataset.index), at: active.selectionStart, end: active.selectionEnd, top: active.scrollTop }
     : null;
   // このエディタがどのノートのものかを覚えておく。
   // 別のノートへ移ったあとに古いエディタから中身が届いても、受け取らない
@@ -622,7 +622,8 @@ function buildEditor() {
       if (area) {
         area.focus({ preventScroll: true });
         const at = Math.min(keepField.at ?? 0, area.value.length);
-        area.setSelectionRange(at, at);
+        area.setSelectionRange(at, Math.min(keepField.end ?? at, area.value.length));
+        if (keepField.top) area.scrollTop = keepField.top;
         box.scrollTop = keepScroll;
       }
     }
@@ -650,6 +651,7 @@ const AI_SYSTEM = [
   '- 数式は <anki-mathjax>…</anki-mathjax> のまま残す。\\(…\\) や $…$ に書き換えない。新しく数式を書くときも <anki-mathjax> を使う',
   '- 確かめたいことがあれば、自分の判断で Web 検索を使ってよい (数値・用語・最新の指針など)。検索して取り入れた内容は、返事にひとこと添える',
   '- いちばん最後に、改行してから「<<<返事>>>」と書き、続けて何をどう変えたかを簡潔に書く (本文には含めない)',
+  '- 指示が編集の依頼ではなく、質問や相談だけのとき (「〜とは？」「なぜ？」「合ってる？」など) は、本文を書き直さない。「<<<変更なし>>>」とだけ書き、改行して「<<<返事>>>」に続けて答えを書く',
 ].join('\n');
 
 // 欄全体・エディタ全体は、全文を書き直させない。
@@ -675,6 +677,7 @@ const AI_SYSTEM_PATCH = [
   '- 数式は <anki-mathjax>…</anki-mathjax> のまま残す。\\(…\\) や $…$ に書き換えない。新しく数式を書くときも <anki-mathjax> を使う',
   '- 確かめたいことがあれば、自分の判断で Web 検索を使ってよい (数値・用語・最新の指針など)。検索して取り入れた内容は、返事にひとこと添える',
   '- いちばん最後に「<<<返事>>>」と書き、続けて何をどう変えたかを簡潔に書く',
+  '- 指示が編集の依頼ではなく、質問や相談だけのとき (「〜とは？」「なぜ？」「合ってる？」など) は、編集を並べない。「<<<変更なし>>>」とだけ書き、改行して「<<<返事>>>」に続けて答えを書く',
 ].join('\n');
 
 /** 「編集」の一覧を読み取る。[{ field, find, replace }] */
@@ -1565,7 +1568,16 @@ async function runAi() {
   }
   const pendingMsg = aiLogPush('ai', '考えています', { pending: true, who: aiActive ? aiActive.label : 'AI' });
   el('previewPane').classList.add('ai-updating');
+  // 指示文の中の URL は資料として読み込む。指示欄を空にすると URL の印が消えて資料からも外れるので、
+  // 読み込みを待ってから資料を控え、空にしたあとで戻す
+  try {
+    await attachUrlsInPrompt();
+    for (let k = 0; k < 150 && aiAttachments.some((a) => a.loading); k++) await new Promise((r) => setTimeout(r, 100));
+  } catch { /* 読めない URL があっても続ける */ }
+  const heldAttachments = aiAttachments.slice();
   setPromptText('');
+  aiAttachments = heldAttachments;
+  renderAttachments();
   const names = state.fieldNames;
   let system = AI_SYSTEM;
   let prompt;
@@ -1580,8 +1592,6 @@ async function runAi() {
   if (memo && memo.text) {
     extras += `\n\n## このデッキの書き方 (記憶。特に指示が無ければこれに合わせ、class や表、見出しの並びを引き継いで他のカードと統一する)\n${memo.text}`;
   }
-  // 指示文の中の URL は、そのまま資料として読み込む
-  await attachUrlsInPrompt();
   const urls = [];
   for (const u of urls) {
     if (aiAttachments.some((a) => a.url === u || a.name === u)) continue;
@@ -1673,7 +1683,7 @@ async function runAi() {
     prompt += `\n\n## 前回の指示\n${redo.ask}\n\n## 前回の提案 (すでに本文に入っている。今回の指示はその上に重ねて直す)\n${redo.reply.slice(0, 6000)}`;
   }
   try {
-    const r = await window.anki.aiAsk({
+    const r = await (window.__aiAskStub || window.anki.aiAsk)({
       system, prompt, maxTokens: 64000, effort: aiEffort,
       attachments: files.map((f) => ({ name: f.name, mime: f.mime, dataBase64: f.dataBase64 })),
       webSearch: prefs.getItem('aiWebSearch') !== 'off',
@@ -1704,6 +1714,20 @@ async function runAi() {
     if (r.sources && r.sources.length) {
       reply += (reply ? ' ' : '') + '参照: ' + r.sources.map((u) => u.replace(/^https?:\/\//, '').split('/')[0]).join(', ');
     }
+    // 質問だけの返事 (編集なし): 本文には触れず、返事だけを見せて終わる。
+    // 「<<<変更なし>>>」の印がある / 本文側が空で返事だけ / 編集の一覧を頼んだのに編集の形が 1 つも無い (ふつうの文で答えた)
+    const marked = /<<<変更なし>>>/.test(text);
+    const bare = text.replace(/<<<変更なし>>>/g, '').trim();
+    const proseOnly = patchMode && !/<<<探す>>>/.test(text);
+    if (marked || (!bare && reply) || proseOnly) {
+      const answer = [proseOnly && !marked ? bare : '', reply].filter(Boolean).join('\n\n') || '変更はありませんでした';
+      pendingMsg.pending = false;
+      pendingMsg.who = r.label;
+      pendingMsg.text = answer;
+      renderAiLog();
+      el('aiHint').textContent = '';
+      return;
+    }
     aiLast = {
       ask: redo ? `${redo.ask}\n(修正) ${ask}` : ask, reply: text,
       job: { scope: aiJob.scope, field: aiJob.field, start: aiJob.start, end: aiJob.end },
@@ -1722,7 +1746,6 @@ async function runAi() {
       next[aiJob.field] = text;
     }
     if (patchMode) {
-      if (/<<<変更なし>>>/.test(text)) { el('aiHint').textContent = '変更はありませんでした'; pop.classList.remove('busy'); return; }
       const patches = parsePatches(text, names);
       if (!patches.length) throw new Error('返ってきた形が読めませんでした');
       const applied = applyPatches(state.draft.fields, patches);
@@ -1751,7 +1774,7 @@ async function runAi() {
     pendingMsg.who = r.label;
     pendingMsg.text = reply || (changed ? `${changed} 欄を直しました` : '変更はありませんでした');
     renderAiLog();
-    if (!changed) { el('aiHint').textContent = '変更はありませんでした'; pop.classList.remove('busy'); el('previewPane').classList.remove('ai-updating'); return; }
+    if (!changed) { el('aiHint').textContent = '変更はありませんでした'; return; }
     el('aiHint').textContent = '';
     // 提案はそのまま適用する (戻したければ「元に戻す」か ⌘Z)。入った瞬間、プレビューがふわっと光る
     const pane = el('previewPane');
@@ -1784,12 +1807,15 @@ async function runAi() {
       renderAiLog();
       el('aiHint').textContent = `できませんでした: ${e.message || e}`;
     }
+  } finally {
+    // どの終わり方でも必ず後始末する (途中の return で抜けると「考えています」「停止」のまま固まっていた)
+    if (pendingMsg.pending) { pendingMsg.pending = false; if (pendingMsg.text === '考えています') pendingMsg.text = '終わりました'; renderAiLog(); }
     el('previewPane').classList.remove('ai-updating');
+    pop.classList.remove('busy');
+    aiBusy = false;
+    el('aiRun').innerHTML = '実行 <kbd>⌘↩</kbd>';
+    el('aiRun').classList.remove('stop');
   }
-  pop.classList.remove('busy');
-  aiBusy = false;
-  el('aiRun').innerHTML = '実行 <kbd>⌘↩</kbd>';
-  el('aiRun').classList.remove('stop');
 }
 
 /** 問い合わせを止める。途中の編集は何も入れない */
@@ -2184,6 +2210,7 @@ function scheduleMirror() {
 }
 
 async function save({ sync: alsoSync = null } = {}) {
+  if (window.__selftestNoSave) return;   // 自己テストが本文に仮の文字を入れている間は、決して保存しない
   // 一覧用に切り詰めた内容を、そのまま保存させない (取り違えると本文が消える)
   if (state.draft && state.draft.brief) {
     toast('内容を読み直しています。もう一度お試しください');
@@ -3889,7 +3916,18 @@ async function boot() {
         await refreshAll();
         if (state.selected) {
           const again = state.notes.find((n) => n.id === state.selected.id);
-          if (again) await select(again);
+          if (again && state.editing && state.draft && state.draft.noteId === again.id) {
+            // 編集中は、編集欄を作り直さない (作り直すと入力位置・選択・スクロール・取り消しの履歴が失われ、
+            // 戻ってすぐ打った文字も消える)。裏にいる間に Anki 側で本文が変わっていたときだけ読み直す
+            const fresh = await call('noteContent', { id: again.id });
+            const same = !!fresh && fresh.fields.length === state.draft.fields.length &&
+              fresh.fields.every((f, k) => f === state.draft.fields[k]);
+            state.selected = again;
+            updateSelectedRow();
+            if (!same && !state.dirty) await select(again);
+          } else if (again) {
+            await select(again);
+          }
         }
       } catch (e) { window.anki.mark('戻ったときの読み直し失敗: ' + e.message); }
     }
@@ -3924,6 +3962,9 @@ async function boot() {
   console.log('[persist] 前回の記録 = ' + prefs.getItem('persistProbe'));
   prefs.setItem('persistProbe', new Date().toISOString());
   if (location.search.includes('selftest&paste')) setTimeout(pasteSelfTest, 1500);
+  else if (location.search.includes('selftest&focus')) setTimeout(focusSelfTest, 1500);
+  else if (location.search.includes('selftest&grow')) setTimeout(growSelfTest, 1500);
+  else if (location.search.includes('selftest&aiq')) setTimeout(aiQuestionSelfTest, 1500);
   else if (location.search.includes('selftest')) setTimeout(selfTest, 1500);   // 復元が終わってから
 }
 
@@ -4133,6 +4174,127 @@ async function pasteSelfTest() {
   } catch (e) {
     await window.anki.testResult('error ' + e.message);
   }
+}
+
+/** 編集中に窓が裏へ回って戻ったあと、入力位置・選択・スクロールが保たれるかを確かめる (本文は変えない) */
+async function focusSelfTest() {
+  try {
+    // 先頭のほうから、本文がいちばん長いカードを選ぶ (入力欄の中でスクロールが起きるように)
+    let best = null, bestLen = -1;
+    for (const n of state.notes.slice(0, 25)) {
+      const c = await call('noteContent', { id: n.id });
+      const len = c ? Math.max(...c.fields.map((f) => (f || '').length)) : 0;
+      if (len > bestLen) { best = n; bestLen = len; }
+    }
+    await select(best);
+    if (!state.editing) await openEditor();
+    setMode('html');
+    await new Promise((r) => setTimeout(r, 800));
+    const areas = [...document.querySelectorAll('#fields textarea.fast-area')];
+    const area = areas.sort((a, b) => b.value.length - a.value.length)[0];
+    area.focus();
+    const at = Math.floor(area.value.length * 0.7);
+    area.setSelectionRange(at, at + 5);
+    area.scrollTop = Math.max(0, area.scrollHeight * 0.6 - 100);
+    el('fields').scrollTop = Math.max(0, area.offsetTop + area.scrollTop * 0 + 200);
+    await new Promise((r) => setTimeout(r, 300));
+    const before = { start: area.selectionStart, end: area.selectionEnd, areaTop: Math.round(area.scrollTop), boxTop: Math.round(el('fields').scrollTop), len: area.value.length };
+    await window.anki.testBlurFocus(2500);
+    await new Promise((r) => setTimeout(r, 4000));
+    const now = document.activeElement;
+    const cur = document.querySelector(`#fields textarea.fast-area[data-index="${area.dataset.index}"]`) || area;
+    const after = { sameElement: document.contains(area), focused: now === cur, start: cur.selectionStart, end: cur.selectionEnd, areaTop: Math.round(cur.scrollTop), boxTop: Math.round(el('fields').scrollTop), len: cur.value.length };
+    const ok = after.sameElement && after.focused && after.start === before.start && after.end === before.end && after.areaTop === before.areaTop && after.boxTop === before.boxTop;
+    await window.anki.testResult(`${ok ? 'PASS' : 'FAIL'} before=${JSON.stringify(before)} after=${JSON.stringify(after)}`);
+  } catch (e) { await window.anki.testResult('error ' + (e.stack || e.message)); }
+}
+
+/** 改行を打った瞬間に枠が広がるか、高さの測り直しで編集欄のスクロール位置が飛ばないかを確かめる (保存はしない) */
+async function growSelfTest() {
+  window.__selftestNoSave = true;
+  try {
+    let best = null, bestLen = -1;
+    for (const n of state.notes.slice(0, 25)) {
+      const c = await call('noteContent', { id: n.id });
+      const len = c ? Math.max(...c.fields.map((f) => (f || '').length)) : 0;
+      if (len > bestLen) { best = n; bestLen = len; }
+    }
+    await select(best);
+    if (!state.editing) await openEditor();
+    setMode('html');
+    await new Promise((r) => setTimeout(r, 1000));
+    const original = state.draft.fields.slice();
+    const box = el('fields');
+    const limit = Math.round(window.innerHeight * 0.9);
+    const areas = [...document.querySelectorAll('#fields textarea.fast-area')];
+    // 上限に達していない欄のうち、いちばん下のもの (その上に長い欄があるほど、位置が飛びやすい)
+    const area = areas.filter((a) => a.clientHeight < limit - 120).pop() || areas[areas.length - 1];
+    area.focus();
+    area.setSelectionRange(area.value.length, area.value.length);
+    box.scrollTop = box.scrollHeight;
+    await new Promise((r) => setTimeout(r, 400));
+    const h0 = area.clientHeight, top0 = Math.round(box.scrollTop);
+    document.execCommand('insertText', false, '\n\n\n\n\n');
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const h1 = area.clientHeight, fits1 = area.scrollHeight <= area.clientHeight + 2;
+    // 高さの測り直しの途中 (auto にした瞬間) も含めて、スクロール位置の最小値を見張る
+    let minTop = Math.round(box.scrollTop);
+    const watch = () => { minTop = Math.min(minTop, Math.round(box.scrollTop)); };
+    box.addEventListener('scroll', watch);
+    await new Promise((r) => setTimeout(r, 900));
+    box.removeEventListener('scroll', watch);
+    const top2 = Math.round(box.scrollTop), h2 = area.clientHeight;
+    const r = { field: area.dataset.index, fields: areas.length, h0, h1, h2, grewAtOnce: h1 > h0 && fits1, top0, minTop, top2, jumped: minTop < top0 - 2 || top2 < top0 - 2 };
+    // 仮に入れた文字を戻す
+    if (state.editor && state.editor.setValues) state.editor.setValues(original);
+    state.draft.fields = original.slice();
+    state.dirty = false; updateSaveButton();
+    await window.anki.testResult(`${r.grewAtOnce && !r.jumped ? 'PASS' : 'FAIL'} ${JSON.stringify(r)}`);
+  } catch (e) { await window.anki.testResult('error ' + (e.stack || e.message)); }
+}
+
+/** AI に「質問だけ」をしたときの後始末を確かめる。AI への問い合わせは差し替え、返事の形だけを本物どおりにする */
+async function aiQuestionSelfTest() {
+  const results = [];
+  try {
+    let best = null, bestLen = -1;
+    for (const n of state.notes.slice(0, 25)) {
+      const c = await call('noteContent', { id: n.id });
+      const len = c ? Math.max(...c.fields.map((f) => (f || '').length)) : 0;
+      if (len > bestLen) { best = n; bestLen = len; }
+    }
+    await select(best);
+    if (!state.editing) await openEditor();
+    setMode('html');
+    await new Promise((r) => setTimeout(r, 800));
+    const original = state.draft.fields.slice();
+    results.push('longest field ' + bestLen);
+    const realAsk = window.anki.aiAsk;
+    const cases = [
+      ['marker+reply', '<<<変更なし>>>\n<<<返事>>>\n毛様体は房水を産生します。'],
+      ['plain answer', '毛様体は房水を産生し、調節にも関わります。'],
+      ['reply only', '<<<返事>>>\n答えだけを書きます。'],
+    ];
+    for (const [label, canned] of cases) {
+      window.__aiAskStub = async () => ({ text: canned, label: 'テスト' });
+      openAi();
+      await new Promise((r) => setTimeout(r, 400));
+      setPromptText('毛様体の働きは？');
+      await Promise.race([runAi(), new Promise((r) => setTimeout(r, 8000))]);
+      await new Promise((r) => setTimeout(r, 500));
+      const last = aiChat[aiChat.length - 1] || {};
+      const unchanged = state.draft.fields.every((f, i) => f === original[i]);
+      const r = { busy: aiBusy, popBusy: el('aiPop').classList.contains('busy'), pending: !!last.pending, err: !!last.err, text: String(last.text || '').slice(0, 40), unchanged, updating: el('previewPane').classList.contains('ai-updating'), button: el('aiRun').textContent.trim().slice(0, 4) };
+      const ok = !r.busy && !r.popBusy && !r.pending && !r.err && r.unchanged && !r.updating && /毛様体|答え/.test(r.text);
+      results.push(`${ok ? 'PASS' : 'FAIL'} [${label}] ${JSON.stringify(r)}`);
+      // 次の回のために後始末 (固まっていても続けられるように)
+      aiBusy = false; el('aiPop').classList.remove('busy');
+      if (!unchanged) { state.draft.fields = original.slice(); if (state.editor && state.editor.setValues) state.editor.setValues(original); state.dirty = false; }
+    }
+    window.__aiAskStub = null; void realAsk;
+    state.dirty = false; updateSaveButton();
+  } catch (e) { results.push('error ' + (e.stack || e.message)); }
+  await window.anki.testResult(results.join('\n'));
 }
 
 async function selfTest() {
