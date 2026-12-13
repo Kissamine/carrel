@@ -523,9 +523,13 @@ app.whenReady().then(async () => {
   };
   const mirrorEnabled = () => readSettings().icloudMirror !== false;
   let mirroring = null;
+  // iPhone 側の変更を確かめられなかったあいだは、iCloud へ書き出さない
+  // (書き出すと、取り込めていない iPhone の変更を Mac の内容で上書きしてしまう)
+  let mirrorHeld = false;
   async function mirrorNow(force = false) {
     const src = collectionPath(), dest = mirrorDir();
     if (!src || !dest || (!force && !mirrorEnabled())) return null;
+    if (mirrorHeld && !force) { mark('iCloud への書き出しを見送り (iPhone 側の変更を確かめられていない)'); return null; }
     if (mirroring) return mirroring;
     mirroring = (async () => {
       try {
@@ -545,7 +549,14 @@ app.whenReady().then(async () => {
     if (!dest || !mirrorEnabled() || !fs.existsSync(path.join(dest, 'collection.anki2'))) return null;
     await ensureBridge();
     if (!collectionOpen) await openCollection();
-    return bridge.call('diffMirror', { dest });
+    try {
+      const d = await bridge.call('diffMirror', { dest });
+      mirrorHeld = false;
+      return d;
+    } catch (e) {
+      mirrorHeld = true;
+      throw e;
+    }
   });
   ipcMain.handle('mirror:pull', async (_e, choices, theirsAll) => {
     const dest = mirrorDir();
