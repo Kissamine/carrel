@@ -98,7 +98,12 @@ class Bridge:
         path = os.path.join(dest, "collection.anki2")
         if not os.path.exists(path):
             raise RuntimeError("同期フォルダに collection.anki2 がありません")
-        return sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        # Anki の表 (fields / templates / notetypes の name) は独自の照合順序 unicase を使う。
+        # 素の SQLite では知らない照合順序なので、登録しないと並べ替えや索引を使う問い合わせが
+        # "no query solution" で失敗する (iPhone からの取り込みが毎回失敗していた)
+        conn.create_collation("unicase", lambda a, b: (a.casefold() > b.casefold()) - (a.casefold() < b.casefold()))
+        return conn
 
     @staticmethod
     def _proto_strings(blob: bytes) -> dict:
