@@ -262,6 +262,10 @@ app.whenReady().then(async () => {
   // 画像は長くキャッシュさせる (プレビューの本文を差し替えるたびに 10 MB 分の画像を読み直して
   // 復号していると、打鍵のたびに重くなり、メモリも膨らんでプレビューが落ちる)。
   // 同じ名前で中身が変わったときのために、更新時刻と大きさを ETag にする
+  const MEDIA_TYPES = {
+    '.mp4': 'video/mp4', '.mov': 'video/mp4', '.webm': 'video/webm',
+    '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.ogg': 'audio/ogg',
+  };
   const serveMedia = async (request) => {
     const name = decodeURIComponent(new URL(request.url).pathname.replace(/^\//, ''));
     const file = path.join(mediaDir || '', name);
@@ -270,9 +274,28 @@ app.whenReady().then(async () => {
     if (etag && request.headers.get('if-none-match') === etag) {
       return new Response(null, { status: 304, headers: { 'ETag': etag, 'Cache-Control': 'public, max-age=31536000' } });
     }
+    // 動画・音声は「途中から」の要求 (Range) に答える。答えないと早送り・巻き戻しができず、
+    // 目次が末尾にある動画は再生も始まらない
+    const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
+    if (range && etag && (range[1] || range[2])) {
+      const size = fs.statSync(file).size;
+      let start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+      let end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+      if (start >= size || start > end) {
+        return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${size}` } });
+      }
+      const body = require('stream').Readable.toWeb(fs.createReadStream(file, { start, end }));
+      return new Response(body, { status: 206, headers: {
+        'Content-Type': MEDIA_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
+        'Content-Range': `bytes ${start}-${end}/${size}`,
+        'Content-Length': String(end - start + 1),
+        'Accept-Ranges': 'bytes', 'ETag': etag, 'Cache-Control': 'public, max-age=31536000',
+      } });
+    }
     const res = await net.fetch('file://' + file);
     if (!res.ok) return res;
     const headers = new Headers(res.headers);
+    headers.set('Accept-Ranges', 'bytes');
     headers.set('Cache-Control', 'public, max-age=31536000');
     if (etag) headers.set('ETag', etag);
     return new Response(res.body, { status: res.status, headers });

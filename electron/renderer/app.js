@@ -2034,10 +2034,22 @@ async function insertMedia() {
   const name = await call('addMedia', picked);
   const isAudio = /\.(mp3|m4a|wav|ogg)$/i.test(name);
   const isVideo = /\.(mp4|mov|webm)$/i.test(name);
+  // すでに書いてある <video …> と </video> の間にカーソルがあるときは、中身 (<source>) だけを入れる。
+  // <video> の中に <video> を入れると、外側には動画が無く内側は表示されないので、何も映らない
+  let insideVideo = false;
+  if (isVideo && state.mode !== 'rich') {
+    const area = document.querySelectorAll('#fields textarea.fast-area')[state.focusedField || 0];
+    if (area) {
+      const before = area.value.slice(0, area.selectionStart).toLowerCase();
+      const open = before.lastIndexOf('<video');
+      insideVideo = open >= 0 && before.indexOf('>', open) >= 0 && before.indexOf('</video', open) < 0;
+    }
+  }
+  const videoType = /\.webm$/i.test(name) ? 'video/webm' : 'video/mp4';   // .mov も mp4 として渡す (quicktime と書くと再生されない)
   const html = isAudio
     ? `[sound:${name}]`
     : isVideo
-      ? `<video src="${name}" controls></video>`
+      ? (insideVideo ? `<source src="${name}" type="${videoType}">` : `<video src="${name}" controls></video>`)
       : imageTag(name);
   if (state.mode === 'rich' && state.editor.insert) {
     state.editor.insert(html);
