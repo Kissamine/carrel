@@ -117,6 +117,8 @@ ${mathLib}
   tidyLists();
   toTex();
   typeset();
+  var first = document.getElementById('ankiContent');
+  if (first) stampMedia(first);
   // 画像をクリックしたら、親の画面で拡大して見せる (リンクの中の画像は除く)
   document.addEventListener('click', function (e) {
     var img = e.target && e.target.closest ? e.target.closest('img') : null;
@@ -148,10 +150,43 @@ ${mathLib}
     }
   }
 
+  // 動画・音声は作り直さない。本文を差し替えるたびに作り直すと、読み込み直して一瞬消え、
+  // 高さも変わるのでちらつく (再生位置も先頭に戻る)。
+  // 書き方が同じものは、いま映っている要素をそのまま新しい本文の同じ場所へ移す
+  function mediaIn(root) {
+    var all = root.querySelectorAll('video, audio'), out = [];
+    for (var i = 0; i < all.length; i++) {
+      var up = all[i].parentNode;
+      if (up && up.closest && up.closest('video, audio')) continue;   // 入れ子の内側は数えない
+      out.push(all[i]);
+    }
+    return out;
+  }
+  function stampMedia(root) {
+    var list = mediaIn(root);
+    for (var i = 0; i < list.length; i++) if (!list[i].__sig) list[i].__sig = list[i].outerHTML;
+  }
   window.__ankiSetBody = function (html) {
     var box = document.getElementById('ankiContent');
     if (!box) return;
-    box.innerHTML = html;
+    var fresh = document.createElement('template');
+    fresh.innerHTML = html;
+    var pool = {}, old = mediaIn(box), kept = [];
+    for (var a = 0; a < old.length; a++) {
+      if (old[a].__sig) (pool[old[a].__sig] = pool[old[a].__sig] || []).push(old[a]);
+    }
+    var next = mediaIn(fresh.content);
+    for (var b = 0; b < next.length; b++) {
+      var same = pool[next[b].outerHTML] && pool[next[b].outerHTML].shift();
+      if (!same) continue;
+      var mark = document.createComment('media');
+      next[b].parentNode.replaceChild(mark, next[b]);
+      kept.push([mark, same]);
+    }
+    box.replaceChildren(fresh.content);
+    // 同じ処理の中で戻すので、画面には途切れが出ず、再生も止まらない
+    for (var c = 0; c < kept.length; c++) kept[c][0].parentNode.replaceChild(kept[c][1], kept[c][0]);
+    stampMedia(box);
     tidyLists(box);
     runScripts(box);
     var count = toTex();
