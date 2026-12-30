@@ -210,6 +210,16 @@ html, body {
   flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0;
   height: 32px; padding: 0 12px; border: 1px solid var(--outline); border-radius: 16px;
 }
+/* メディアを入れる ⊕。枠の太さ・丸み・色はノート内検索 (.editor-find) と同じ。触れると枠と＋が明るくなる */
+.media-add {
+  flex: 0 0 auto; width: 32px; height: 32px; padding: 0;
+  border: 1px solid var(--outline); border-radius: 16px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: var(--on-surface-variant); cursor: pointer;
+}
+.media-add svg { width: 15px; height: 15px; }
+.media-add:hover { color: var(--on-surface); border-color: var(--on-surface-variant); background: rgba(255,255,255,.1); }
+.media-add:active { background: rgba(255,255,255,.18); }
 .editor-find.active { border-color: rgba(169,199,255,.75); }
 .editor-find svg { width: 15px; height: 15px; color: var(--on-surface-variant); flex: 0 0 auto; }
 .editor-find input {

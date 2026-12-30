@@ -92,8 +92,6 @@
         <button data-cmd="subscript" title="下付き">x₂</button>
         <button data-cmd="insertUnorderedList" title="箇条書き">•</button>
         <button data-cmd="removeFormat" title="書式を消す">消</button>
-        <span class="grow"></span>
-        <button id="insertMedia" title="画像・動画・音声を入れる">＋ メディア</button>
       </div>
       <div class="editor-bar">
         <div class="editor-find">
@@ -105,6 +103,9 @@
           <button id="replaceOpen" class="find-replace" title="検索して置換">置換</button>
           <button id="aiOpen" class="find-replace" title="AI に直してもらう">AI</button>
         </div>
+        <button id="insertMedia" class="media-add" title="画像・動画・音声を入れる" aria-label="画像・動画・音声を入れる">
+          <svg viewBox="0 0 24 24"><path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z" fill="currentColor"/></svg>
+        </button>
         <div class="replace-pop ai-pop" id="aiPop" hidden>
           <div class="ai-head">
             <span class="ai-chip">AI</span>

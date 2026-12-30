@@ -606,9 +606,7 @@ function buildEditor() {
     : createFastEditor(el('fields'), state.fieldNames, state.draft.fields, hooks);
   el('modeRich').classList.toggle('on', rich);
   el('modeHtml').classList.toggle('on', !rich);
-  // 書式ボタン (太字など) はテキストモードだけ。「＋ メディア」は HTML モードでも使えるように残す
-  el('formatBar').hidden = false;
-  el('formatBar').querySelectorAll('[data-cmd]').forEach((b) => { b.hidden = !rich; });
+  el('formatBar').hidden = !rich;
   renderSnippetBar();
   applyEditorWrap();
   el('editorFindInput').disabled = rich;
