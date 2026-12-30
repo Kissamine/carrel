@@ -606,7 +606,9 @@ function buildEditor() {
     : createFastEditor(el('fields'), state.fieldNames, state.draft.fields, hooks);
   el('modeRich').classList.toggle('on', rich);
   el('modeHtml').classList.toggle('on', !rich);
-  el('formatBar').hidden = !rich;
+  // 書式ボタン (太字など) はテキストモードだけ。「＋ メディア」は HTML モードでも使えるように残す
+  el('formatBar').hidden = false;
+  el('formatBar').querySelectorAll('[data-cmd]').forEach((b) => { b.hidden = !rich; });
   renderSnippetBar();
   applyEditorWrap();
   el('editorFindInput').disabled = rich;
@@ -2041,6 +2043,12 @@ async function insertMedia() {
       : imageTag(name);
   if (state.mode === 'rich' && state.editor.insert) {
     state.editor.insert(html);
+  } else if (state.editor.insertAt) {
+    // HTML モード: 最後に触っていた欄のカーソル位置に差し込む
+    state.editor.insertAt(state.focusedField || 0, html);
+    state.dirty = true;
+    updateSaveButton();
+    livePreview();
   } else {
     const i = state.focusedField || 0;
     state.draft.fields[i] = (state.draft.fields[i] || '') + html;
